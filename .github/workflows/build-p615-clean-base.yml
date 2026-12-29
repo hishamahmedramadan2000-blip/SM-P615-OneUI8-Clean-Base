@@ -1,0 +1,319 @@
+name: Build Phase 1 Clean Bootable One UI 8.0 Base (SM-P615)
+
+on:
+  # Manual trigger ONLY — zero auto-upgrade watchers so your ROM stays pinned & stable.
+  workflow_dispatch:
+    inputs:
+      TARGET_DEVICE:
+        description: "Primary Exynos Tablet Base (SM-P625 = Tab S6 Lite 2024 LTE)"
+        required: true
+        type: choice
+        options:
+          - "SM-P625"
+        default: "SM-P625"
+
+      TARGET_CSC:
+        description: "Pinned One UI 8.0 / Android 16 CSC (ARO serves P625XXS7CYK1 OS=16)"
+        required: true
+        default: "ARO"
+
+      TARGET_FW_VERSION:
+        description: "Pinned Samsung Firmware Version (PDA/CSC/CP)"
+        required: false
+        default: "P625XXS7CYK1/P625OXM7CYK1/P625XXS7CYK1"
+
+      STOCK_CSC:
+        description: "Your SM-P615 stock CSC region (EGY matches P615XXSAFYD1)"
+        required: true
+        default: "EGY"
+
+      OUTPUT_FILESYSTEM:
+        description: "Read-only partition filesystem (erofs recommended for 6.13 GiB super)"
+        required: true
+        type: choice
+        options:
+          - "erofs"
+          - "ext4"
+        default: "erofs"
+
+      ALLOW_EXPERIMENTAL_A17:
+        description: "Allow SDK 37+ (One UI 9.0 / Android 17) for R&D only — keep False for stable Phase 1"
+        required: true
+        type: choice
+        options:
+          - "False"
+          - "True"
+        default: "False"
+
+permissions:
+  contents: write
+
+jobs:
+  build-clean-base:
+    name: Build & Verify Clean One UI 8.0 Base (SM-P615 / gta4xl)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout SM-P615-OneUI8-Clean-Base
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Run local self-tests before starting build
+        run: |
+          chmod +x builder/scripts/*.sh builder/scripts/*.py builder/tools/*.py
+          python3 builder/tests/run_self_tests.py
+
+      - name: Maximize GitHub runner disk space
+        uses: rokibhasansagar/slimhub_actions@v25.42.5
+
+      - name: Clone QuantumROM firmware toolchain
+        run: |
+          git clone --depth=1 https://github.com/MerPen44/QuantumROM.git quantum
+          git clone --depth=1 https://github.com/SN-Abdullah-Al-Noman/GoFileDownloader.git quantum/GoFileDownloader
+          chmod +x quantum/bin/AIK/bin/linux/x86_64/mkbootimg || true
+
+      - name: Install kernel (Clang 14), SELinux, EROFS, QEMU ARM64 & build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -yq
+          sudo apt-get install -yq --no-install-recommends \
+            p7zip-full lz4 pigz erofs-utils android-sdk-libsparse-utils \
+            e2fsprogs secilc attr xz-utils zip unzip curl wget jq bc bison flex \
+            libssl-dev libelf-dev clang lld llvm gcc-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi python3 python3-pip qemu-user-static binutils cpio file
+          sudo apt-get install -yq --no-install-recommends clang-14 lld-14 llvm-14 || true
+          pip3 install --break-system-packages -r quantum/GoFileDownloader/requirements.txt
+
+      - name: Configure workspace paths
+        run: |
+          QUANTUM_DIR="$(pwd)/quantum"
+          BUILDER_DIR="$(pwd)/builder"
+          {
+            echo "QUANTUM_DIR=${QUANTUM_DIR}"
+            echo "BUILDER_DIR=${BUILDER_DIR}"
+            echo "STOCK_DEVICE=SM-P615"
+            echo "STOCK_CSC_VAL=${{ inputs.STOCK_CSC || 'EGY' }}"
+            echo "TARGET_DEVICE=${{ inputs.TARGET_DEVICE || 'SM-P625' }}"
+            echo "TARGET_CSC_VAL=${{ inputs.TARGET_CSC || 'ARO' }}"
+            echo "TARGET_FW_VERSION=${{ inputs.TARGET_FW_VERSION || 'P625XXS7CYK1/P625OXM7CYK1/P625XXS7CYK1' }}"
+            echo "OUTPUT_FILESYSTEM=${{ inputs.OUTPUT_FILESYSTEM || 'erofs' }}"
+            echo "ALLOW_EXPERIMENTAL_A17=${{ inputs.ALLOW_EXPERIMENTAL_A17 || 'False' }}"
+            echo "FIRM_DIR=${QUANTUM_DIR}/FW/${{ inputs.TARGET_DEVICE || 'SM-P625' }}"
+            echo "OUT_DIR=${QUANTUM_DIR}/OUT"
+            echo "WORK_DIR=${QUANTUM_DIR}/WORK"
+            echo "DEVICES_DIR=${QUANTUM_DIR}/QuantumROM/Devices"
+            echo "VNDKS_COLLECTION=${QUANTUM_DIR}/QuantumROM/vndks"
+            echo "APKTOOL=${QUANTUM_DIR}/bin/java/apktool.jar"
+            echo "USE_UI_8_TETHERING_APEX=True"
+          } >> "$GITHUB_ENV"
+          mkdir -p "${QUANTUM_DIR}/FW" "${QUANTUM_DIR}/OUT/logs" "${QUANTUM_DIR}/WORK"
+
+      - name: Prepare SM-P615 stock vendor, odm, media, overlays & VNDK v33
+        run: |
+          set -o pipefail
+          bash "$BUILDER_DIR/scripts/prepare_p615_device.sh" \
+            "$QUANTUM_DIR" \
+            "$BUILDER_DIR" \
+            "$STOCK_CSC_VAL" \
+            "1" 2>&1 | tee "${OUT_DIR}/logs/01_prepare_p615.log"
+
+      - name: Download & extract pinned SM-P625 One UI 8.0 base (NO Smali / NO donor AI)
+        working-directory: ${{ env.QUANTUM_DIR }}
+        run: |
+          set -o pipefail
+          {
+            source "${QUANTUM_DIR}/scripts/debloat.sh"
+            source "${QUANTUM_DIR}/scripts/QuantumRom.sh"
+            mkdir -p "$FIRM_DIR"
+            if [ -n "$TARGET_FW_VERSION" ]; then
+                echo "Downloading pinned firmware: ${TARGET_DEVICE} (${TARGET_CSC_VAL}) ${TARGET_FW_VERSION}..."
+                "$samloader" download \
+                  --model "$TARGET_DEVICE" \
+                  --region "$TARGET_CSC_VAL" \
+                  --version "$TARGET_FW_VERSION" \
+                  --out-dir "$FIRM_DIR" || DOWNLOAD_FIRMWARE "$TARGET_DEVICE" "$TARGET_CSC_VAL" "$FIRM_DIR" "$TARGET_FW_VERSION"
+            else
+                DOWNLOAD_FIRMWARE "$TARGET_DEVICE" "$TARGET_CSC_VAL" "$FIRM_DIR"
+            fi
+            EXTRACT_FIRMWARE "$FIRM_DIR"
+            EXTRACT_SUPER_IMG "$FIRM_DIR"
+            PREPARE_PARTITIONS "$FIRM_DIR" || true
+            rm -rf "$FIRM_DIR"/*_b.img
+            for img in "$FIRM_DIR"/*_a.img; do
+                [ -f "$img" ] || continue
+                mv -f "$img" "${img%_a.img}.img"
+            done
+            find "$FIRM_DIR" -mindepth 1 -maxdepth 1 \
+              ! -name 'product.img' ! -name 'system.img' ! -name 'system_ext.img' \
+              -exec rm -rf {} +
+            sudo bash -c 'source "'"${QUANTUM_DIR}"'/scripts/QuantumRom.sh"; EXTRACT_FIRMWARE_IMG "'"$FIRM_DIR"'" "all"'
+            sudo chown -R "$(id -u):$(id -g)" "$FIRM_DIR"
+            chmod -R u+rwX "$FIRM_DIR"
+            rm -rf "$FIRM_DIR"/*.img
+
+            APPLY_STOCK_CONFIG "$STOCK_DEVICE" "$FIRM_DIR"
+          } 2>&1 | tee "${OUT_DIR}/logs/02_extract_and_stock_config.log"
+
+      - name: Apply pure hardware config, VNDK v33, BT/SELinux patches & Tree Gate (incl. QEMU ARMv8.0-A)
+        working-directory: ${{ env.QUANTUM_DIR }}
+        run: |
+          set -o pipefail
+          {
+            source "${QUANTUM_DIR}/scripts/QuantumRom.sh"
+            PATCH_BT_LIB "$FIRM_DIR" "$WORK_DIR"
+            PATCH_SELINUX "$FIRM_DIR"
+            DISABLE_SECURITY "$FIRM_DIR"
+
+            # Install Exynos 9611 VNDK v33 APEX + ensure system_ext VINTF manifest declares version 33
+            TARGET_SYS_EXT_DIR="$(GET_SYSTEM_EXT_DIR "$FIRM_DIR")"
+            [ -n "$TARGET_SYS_EXT_DIR" ] || TARGET_SYS_EXT_DIR="${FIRM_DIR}/system/system/system_ext"
+            mkdir -p "${TARGET_SYS_EXT_DIR}/apex" "${TARGET_SYS_EXT_DIR}/etc/vintf"
+            rm -f "${TARGET_SYS_EXT_DIR}/apex/com.android.vndk.v31.apex"
+            cp -f "${QUANTUM_DIR}/P615_ASSETS/com.android.vndk.v33.apex" "${TARGET_SYS_EXT_DIR}/apex/com.android.vndk.v33.apex"
+            chmod 0644 "${TARGET_SYS_EXT_DIR}/apex/com.android.vndk.v33.apex"
+            if [ -f "${TARGET_SYS_EXT_DIR}/etc/vintf/manifest.xml" ]; then
+                sed -i -E 's|<version>(31|32|34)</version>|<version>33</version>|g' "${TARGET_SYS_EXT_DIR}/etc/vintf/manifest.xml" || true
+            fi
+
+            python3 "$BUILDER_DIR/scripts/configure_clean_system.py" \
+              --firm-dir "$FIRM_DIR" \
+              --p615-stock-ff "$BUILDER_DIR/configs/p615_stock_floating_feature.xml" \
+              --sim-slots "1"
+
+            bash "$BUILDER_DIR/scripts/patch_p615_cil.sh" "$FIRM_DIR" "$OUT_DIR"
+
+            A17_ARG=()
+            [ "$ALLOW_EXPERIMENTAL_A17" = "True" ] && A17_ARG=(--allow-experimental-a17)
+            python3 "$BUILDER_DIR/scripts/verify_clean_base.py" \
+              --stage tree \
+              --firm-dir "$FIRM_DIR" \
+              --out-dir "$OUT_DIR" \
+              --require-qemu \
+              "${A17_ARG[@]}"
+          } 2>&1 | tee "${OUT_DIR}/logs/03_configure_and_tree_gate.log"
+
+      - name: Pack EROFS/ext4 images, compile Linux 4.14.356 kernel, assemble AVBv2 boot & package Odin/TWRP
+        working-directory: ${{ env.QUANTUM_DIR }}
+        run: |
+          set -o pipefail
+          {
+            source "${QUANTUM_DIR}/scripts/QuantumRom.sh"
+            B_ID="$(grep -m1 '^ro.system.build.id=' "$FIRM_DIR/system/system/build.prop" | cut -d= -f2 | tr -d '\r')"
+            B_V="$(grep -m1 '^ro.system.build.version.incremental=' "$FIRM_DIR/system/system/build.prop" | cut -d= -f2 | tr -d '\r')"
+            A_REL="$(grep -m1 '^ro.system.build.version.release=' "$FIRM_DIR/system/system/build.prop" | cut -d= -f2 | tr -d '\r')"
+            O_UI="$(grep -m1 '^ro.build.version.oneui=' "$FIRM_DIR/system/system/build.prop" | cut -d= -f2 | tr -d '\r')"
+            S_PATCH="$(grep -m1 '^ro.build.version.security_patch=' "$FIRM_DIR/system/system/build.prop" | cut -d= -f2 | tr -d '\r')"
+            OS_PATCH_YM="$(echo "${S_PATCH:-2025-12}" | cut -c1-7)"
+            {
+              echo "DETECTED_ANDROID=${A_REL:-16}"
+              echo "DETECTED_ONEUI=${O_UI:-80000}"
+              echo "DETECTED_BUILD_ID=${B_V:-P625XXS7CYK1}"
+              echo "DETECTED_SEC_PATCH=${S_PATCH:-2025-12-01}"
+            } >> "$GITHUB_ENV"
+
+            BUILD_PROP "$FIRM_DIR" "system" "ro.build.display.id" "${B_ID} ${B_V}: OneUI8 CleanBase P615"
+            BUILD_PROP "$FIRM_DIR" "product" "ro.build.display.id" "${B_ID} ${B_V}: OneUI8 CleanBase P615"
+
+            BUILD_IMG "$FIRM_DIR" "all" "$OUTPUT_FILESYSTEM" "$OUT_DIR"
+            rm -rf "$FIRM_DIR" "$WORK_DIR"
+
+            bash "$BUILDER_DIR/scripts/build_p615_boot.sh" \
+              "$QUANTUM_DIR" \
+              "$BUILDER_DIR" \
+              "$OUT_DIR" \
+              "$OS_PATCH_YM"
+
+            bash "$BUILDER_DIR/scripts/package_p615_rom.sh" \
+              "$QUANTUM_DIR" \
+              "$BUILDER_DIR" \
+              "$OUT_DIR" \
+              "$OUTPUT_FILESYSTEM"
+
+            python3 "$BUILDER_DIR/scripts/verify_clean_base.py" \
+              --stage final \
+              --out-dir "$OUT_DIR" \
+              --expected-fs "$OUTPUT_FILESYSTEM" \
+              --avbtool "$BUILDER_DIR/tools/avbtool.py"
+
+            cat "${OUT_DIR}/VERIFICATION_REPORT.txt"
+          } 2>&1 | tee "${OUT_DIR}/logs/04_pack_kernel_and_final_gate.log"
+
+      - name: Upload Failure Diagnostic Logs (only if build fails)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SM-P615-CleanBase-Failure-Logs
+          if-no-files-found: ignore
+          path: |
+            ${{ env.OUT_DIR }}/logs/*.log
+            ${{ env.OUT_DIR }}/VERIFICATION_REPORT.txt
+
+      - name: Upload Verified Phase 1 Clean Base Artifact (unsplit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SM-P615-OneUI8-CleanBase-Verified
+          path: |
+            ${{ env.OUT_DIR }}/AP_SM-P615_OneUI8_CleanBase_Odin.tar
+            ${{ env.OUT_DIR }}/SM-P615_Recovery_VBMeta_Kit_Odin.tar
+            ${{ env.OUT_DIR }}/SM-P615_OneUI8_CleanBase_TWRP.zip
+            ${{ env.OUT_DIR }}/VERIFICATION_REPORT.txt
+            ${{ env.OUT_DIR }}/SHA256SUMS.txt
+            ${{ env.OUT_DIR }}/boot.img
+            ${{ env.OUT_DIR }}/dtbo.img
+            ${{ env.OUT_DIR }}/vbmeta.img
+            ${{ env.OUT_DIR }}/vbmeta_samsung.img
+
+      - name: Publish GitHub Release (auto-splitting files > 1.9 GB)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="SM-P615-OneUI8-CleanBase-b${{ github.run_number }}"
+          REL_DIR="/tmp/p615_release_assets"
+          rm -rf "$REL_DIR"
+          mkdir -p "$REL_DIR"
+
+          MAX_CHUNK=1900000000
+          for src in \
+            "${OUT_DIR}/AP_SM-P615_OneUI8_CleanBase_Odin.tar" \
+            "${OUT_DIR}/SM-P615_OneUI8_CleanBase_TWRP.zip"; do
+            [ -f "$src" ] || continue
+            base="$(basename "$src")"
+            sz="$(stat -c%s "$src")"
+            if [ "$sz" -gt "$MAX_CHUNK" ]; then
+              split -b "$MAX_CHUNK" -d -a 2 "$src" "${REL_DIR}/${base}.part"
+            else
+              cp -f "$src" "${REL_DIR}/${base}"
+            fi
+          done
+
+          for small in \
+            SM-P615_Recovery_VBMeta_Kit_Odin.tar \
+            VERIFICATION_REPORT.txt \
+            SHA256SUMS.txt \
+            boot.img \
+            dtbo.img \
+            vbmeta.img \
+            vbmeta_samsung.img; do
+            [ -f "${OUT_DIR}/${small}" ] && cp -f "${OUT_DIR}/${small}" "${REL_DIR}/${small}"
+          done
+
+          NOTES=$(cat <<EOF
+          ## SM-P615 Phase 1 — Clean Bootable One UI 8.0 (Android 16) Base (Build #${{ github.run_number }})
+
+          - **Base Firmware:** \`${TARGET_DEVICE}\` (\`${TARGET_CSC_VAL}\` / \`${DETECTED_BUILD_ID:-P625XXS7CYK1}\`)
+          - **Android / One UI:** Android \`${DETECTED_ANDROID:-16}\` / One UI \`${DETECTED_ONEUI:-80000}\` (Security Patch \`${DETECTED_SEC_PATCH:-2025-12-01}\`)
+          - **Kernel & Ramdisk:** LineageOS \`23.2\` (\`Linux 4.14.356\`) + Android 16 \`first_stage_init\` ramdisk + \`sdfat\` + Phase-1 permissive SELinux bring-up patch
+          - **AVB Integrity:** Exact \`61,865,984\` B \`boot.img\` (\`AVBf\`), \`8,388,608\` B \`dtbo.img\` (\`AVBf\`), and **both** blank \`AVB0\` \`vbmeta.img\` + \`vbmeta_samsung.img\`
+          - **Pure System:** 0 Smali hooks, 0 donor AI transplant, stripped \`ARMv8.2\` precompiled \`oat/vdex\`
+
+          ### Joining Split Assets (if \`.part00\` files exist)
+          - **Linux/macOS:** \`cat AP_SM-P615_OneUI8_CleanBase_Odin.tar.part* > AP_SM-P615_OneUI8_CleanBase_Odin.tar\`
+          - **Windows (cmd):** \`copy /b AP_SM-P615_OneUI8_CleanBase_Odin.tar.part* AP_SM-P615_OneUI8_CleanBase_Odin.tar\`
+          EOF
+          )
+
+          gh release create "$TAG" "$REL_DIR"/* \
+            --repo "${{ github.repository }}" \
+            --title "SM-P615 One UI 8.0 Clean Base (Build #${{ github.run_number }})" \
+            --notes "$NOTES"

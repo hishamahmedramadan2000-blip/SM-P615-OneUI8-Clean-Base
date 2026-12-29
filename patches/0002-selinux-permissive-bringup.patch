@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SM-P615 Clean Base Builder <noreply@github.com>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] selinux: keep permissive mode during Phase-1 bring-up
+
+One UI user-build /system/bin/init writes 1 to /sys/fs/selinux/enforce
+regardless of androidboot.selinux=permissive, which kills legacy Android 13
+vendor HALs on Exynos 9611. Keep sel_write_enforce returning success while
+clamping new_value to 0 so SELinux stays loaded in Permissive mode and logs
+all avc: denied entries without blocking boot.
+
+---
+ security/selinux/selinuxfs.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 111111111..222222222 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -158,6 +158,11 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
+ 		goto out;
+ 
+ 	new_value = !!new_value;
++	if (new_value) {
++		pr_info_once("SELinux: Phase-1 bring-up keeping permissive mode (requested=%d)\n",
++			     new_value);
++		new_value = 0;
++	}
+ 
+ 	old_value = enforcing_enabled(state);
+ 	if (new_value != old_value) {
+-- 
+2.43.0
