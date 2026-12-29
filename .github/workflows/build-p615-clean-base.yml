@@ -55,7 +55,7 @@ jobs:
 
     steps:
       - name: Checkout SM-P615-OneUI8-Clean-Base
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: builder
 
@@ -241,7 +241,7 @@ jobs:
 
       - name: Upload Failure Diagnostic Logs (only if build fails)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SM-P615-CleanBase-Failure-Logs
           if-no-files-found: ignore
@@ -250,7 +250,7 @@ jobs:
             ${{ env.OUT_DIR }}/VERIFICATION_REPORT.txt
 
       - name: Upload Verified Phase 1 Clean Base Artifact (unsplit)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SM-P615-OneUI8-CleanBase-Verified
           path: |

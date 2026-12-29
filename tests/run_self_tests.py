@@ -44,6 +44,9 @@ def assert_true(cond: bool, msg: str) -> None:
 
 
 def find_mkbootimg() -> pathlib.Path | None:
+    bundled = BUILDER_DIR / "tools" / "mkbootimg.py"
+    if bundled.is_file():
+        return bundled
     for cand in (
         pathlib.Path("/tmp/los_gta4xl/aik/bin/linux/x86_64/mkbootimg"),
         pathlib.Path("/tmp/quantum_inspect/bin/AIK/bin/linux/x86_64/mkbootimg"),
@@ -230,8 +233,9 @@ def make_synthetic_base_boot(out_path: pathlib.Path, mkbootimg: pathlib.Path) ->
     kern.write_bytes(b"KERNEL" * 256)
     rmd.write_bytes(ramdisk_gz)
     dtb.write_bytes(struct.pack(">I", verifier.DTBO_MAGIC) + b"\x00" * 4092)
-    subprocess.run([
-        str(mkbootimg), "--kernel", str(kern), "--ramdisk", str(rmd), "--dtb", str(dtb),
+    mk_prefix = [sys.executable, str(mkbootimg)] if str(mkbootimg).endswith(".py") else [str(mkbootimg)]
+    subprocess.run(mk_prefix + [
+        "--kernel", str(kern), "--ramdisk", str(rmd), "--dtb", str(dtb),
         "--base", "0x10000000", "--pagesize", "2048", "--kernel_offset", "0x00008000",
         "--ramdisk_offset", "0x01000000", "--second_offset", "0xf0000000",
         "--tags_offset", "0x00000100", "--dtb_offset", "0x00000000",

@@ -267,7 +267,12 @@ def main() -> int:
     ap.add_argument("--dtbo", type=pathlib.Path, default=None, help="Compiled dtbo.img to stamp with AVBf footer")
     ap.add_argument("--fstab", type=pathlib.Path, required=True, help="Synchronized fstab.exynos9611")
     ap.add_argument("--avbtool", type=pathlib.Path, required=True, help="Path to tools/avbtool.py")
-    ap.add_argument("--mkbootimg", type=pathlib.Path, required=True, help="Path to mkbootimg binary")
+    ap.add_argument(
+        "--mkbootimg",
+        type=pathlib.Path,
+        default=pathlib.Path(__file__).resolve().parent.parent / "tools" / "mkbootimg.py",
+        help="Path to mkbootimg.py or mkbootimg binary",
+    )
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
     ap.add_argument("--cmdline", default=DEFAULT_CMDLINE)
     ap.add_argument("--os-version", default="16.0.0")
@@ -296,8 +301,8 @@ def main() -> int:
         ramdisk_p.write_bytes(patched_ramdisk_gz)
         dtb_p.write_bytes(dtb_bytes)
 
-        mk_cmd = [
-            str(args.mkbootimg),
+        mk_prefix = [sys.executable, str(args.mkbootimg)] if str(args.mkbootimg).endswith(".py") else [str(args.mkbootimg)]
+        mk_cmd = mk_prefix + [
             "--kernel", str(args.kernel),
             "--ramdisk", str(ramdisk_p),
             "--dtb", str(dtb_p),
@@ -312,7 +317,6 @@ def main() -> int:
             "--os_version", args.os_version,
             "--os_patch_level", args.os_patch_level,
             "--header_version", "2",
-            "--hashtype", "sha1",
             "-o", str(out_boot),
         ]
         run_checked(mk_cmd)

@@ -20,7 +20,7 @@ OS_PATCH_LEVEL="${4:-2025-12}"
 
 KERNEL_WORK="${QUANTUM_DIR}/KERNEL_BUILD"
 BASE_BOOT_PATH="${KERNEL_WORK}/lineage_gta4xl_boot.img"
-MKBOOTIMG="${QUANTUM_DIR}/bin/AIK/bin/linux/x86_64/mkbootimg"
+MKBOOTIMG="${BUILDER_DIR}/tools/mkbootimg.py"
 AVBTOOL="${BUILDER_DIR}/tools/avbtool.py"
 MKDTBOIMG="${BUILDER_DIR}/tools/mkdtboimg.py"
 ASSETS_DIR="${QUANTUM_DIR}/P615_ASSETS"
